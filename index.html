@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Virus Hunter: Solar Purge 2.0</title>
+    <style>
+        :root { --neon: #00d4ff; --hazard: #ff0055; --gold: #ffd700; }
+        body { margin: 0; background: #01040a; color: white; font-family: 'Courier New', Courier, monospace; overflow: hidden; }
+        canvas { display: block; }
+        
+        .overlay { position: absolute; inset: 0; background: rgba(1, 4, 10, 0.95); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; text-align: center; }
+        .hidden { display: none !important; }
+
+        /* Hearts Styling */
+        #hearts-container { font-size: 24px; color: var(--hazard); text-shadow: 0 0 10px var(--hazard); }
+        
+        .planet-node { 
+            width: 70px; height: 70px; border: 2px solid #222; border-radius: 50%; 
+            display: inline-flex; align-items: center; justify-content: center; margin: 10px;
+            cursor: pointer; transition: 0.3s; font-size: 10px;
+        }
+        .unlocked { border-color: var(--neon); box-shadow: 0 0 15px var(--neon); color: var(--neon); }
+        .boss-node { border-color: var(--gold) !important; box-shadow: 0 0 20px var(--gold) !important; }
+
+        .hud { position: absolute; top: 0; width: 100%; display: flex; justify-content: space-between; padding: 20px; box-sizing: border-box; pointer-events: none; z-index: 50; background: linear-gradient(to bottom, rgba(0,212,255,0.1), transparent); }
+        .weapon-tag { background: #00d4ff22; padding: 5px 10px; border: 1px solid var(--neon); font-size: 12px; margin-top: 5px; }
+
+        #proximity-bar { width: 300px; height: 10px; background: #222; border: 1px solid #444; margin-top: 20px; position: relative; }
+        #proximity-fill { height: 100%; background: var(--neon); width: 0%; transition: 1s; }
+    </style>
+</head>
+<body>
+
+    <div id="login-screen" class="overlay">
+        <h1>UNIFIED HUNTER LOGIN</h1>
+        <input type="text" id="username" placeholder="NAME..." style="padding:10px; background:#000; color:var(--neon); border:1px solid var(--neon); margin-bottom:10px;">
+        <button onclick="login()" style="padding:10px 30px; cursor:pointer; background:var(--neon); border:none;">SYNC SHIP DATA</button>
+    </div>
+
+    <div id="map-screen" class="overlay hidden">
+        <h1 id="sys-title">SYSTEM 1</h1>
+        <div id="planet-map"></div>
+        <div id="proximity-bar"><div id="proximity-fill"></div></div>
+        <p id="dist-text">Distance to Pluto: 5.9 Billion KM</p>
+        <div style="margin-top:20px;">
+            CREDITS: <span id="cr-display" style="color:var(--gold)">0</span>
+        </div>
+        <p style="font-size: 12px; color: #666;">Select an unlocked planet to begin the purge.</p>
+    </div>
+
+    <div class="hud hidden" id="game-hud">
+        <div>
+            <div id="hearts-container">❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️</div>
+            <div class="weapon-tag">ACTIVE WEAPON: <span id="weapon-name">Standard</span></div>
+        </div>
+        <div style="text-align:right">
+            <div id="loc-name" style="font-size:24px; color:var(--neon)">SUN</div>
+            <div id="enemy-count">VIRUSES: 0</div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const PLANETS = ["Sun", "Mercury", "Venus", "Earth", "Mars", "Asteroids", "Jupiter", "Saturn", "Uranus", "Neptune", "PLUTO"];
+const WEAPONS = [
+    { name: "Single Shot", count: 1, color: "#fff" },
+    { name: "Double Stream", count: 2, color: "#00d4ff" },
+    { name: "Triple Spread", count: 3, color: "#77ff00" },
+    { name: "Plasma Burst", count: 5, color: "#ff00ff" }
+];
+
+let playerID = "";
+let gameState = {
+    solarSystem: 1,
+    unlockedIdx: 0,
+    credits: 0,
+    weaponLevel: 0
+};
+
+let gameActive = false;
+let hearts = 10;
+let enemies = [];
+let bullets = [];
+let currentPlanet = 0;
+
+function login() {
+    playerID = document.getElementById('username').value || "Hunter";
+    const saved = localStorage.getItem('VH_' + playerID);
+    if(saved) gameState = JSON.parse(saved);
+    showMap();
+}
+
+function showMap() {
+    document.getElementById('login-screen').classList.add('hidden');
+    document.getElementById('map-screen').classList.remove('hidden');
+    document.getElementById('game-hud').classList.add('hidden');
+    
+    const mapDiv = document.getElementById('planet-map');
+    mapDiv.innerHTML = "";
+    
+    PLANETS.forEach((name, i) => {
+        const btn = document.createElement('div');
+        btn.className = `planet-node ${i <= gameState.unlockedIdx ? 'unlocked' : ''} ${i === 10 ? 'boss-node' : ''}`;
+        btn.innerHTML = name;
+        if(i <= gameState.unlockedIdx) btn.onclick = () => startMission(i);
+        mapDiv.appendChild(btn);
+    });
+
+    // Update Proximity
+    const prog = (gameState.unlockedIdx / 10) * 100;
+    document.getElementById('proximity-fill').style.width = prog + "%";
+    document.getElementById('dist-text').innerText = `Distance to Pluto: ${((1 - (gameState.unlockedIdx/10)) * 5.9).toFixed(1)} Billion KM`;
+    document.getElementById('cr-display').innerText = gameState.credits.toLocaleString();
+}
+
+function startMission(idx) {
+    currentPlanet = idx;
+    hearts = 10;
+    enemies = [];
+    bullets = [];
+    
+    // Auto-Upgrade Weapon based on planet progress
+    gameState.weaponLevel = Math.min(WEAPONS.length - 1, Math.floor(idx / 3));
+    
+    document.getElementById('map-screen').classList.add('hidden');
+    document.getElementById('game-hud').classList.remove('hidden');
+    document.getElementById('loc-name').innerText = PLANETS[idx];
+    document.getElementById('weapon-name').innerText = WEAPONS[gameState.weaponLevel].name;
+    updateHearts();
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    gameActive = true;
+    
+    spawnEnemies(idx);
+    requestAnimationFrame(gameLoop);
+}
+
+function spawnEnemies(idx) {
+    const isBoss = idx === 10;
+    const count = isBoss ? 1 : 5 + (idx * 4);
+    for(let i=0; i<count; i++) {
+        setTimeout(() => {
+            if(gameActive) {
+                const hp = isBoss ? (gameState.solarSystem * 100) : (gameState.solarSystem * 3);
+                enemies.push({
+                    x: Math.random() * (canvas.width - 100) + 50,
+                    y: -50,
+                    r: isBoss ? 120 : 25,
+                    hp: hp, maxHp: hp,
+                    isBoss: isBoss,
+                    speed: 1.5 + (gameState.solarSystem * 0.5)
+                });
+            }
+        }, i * 600);
+    }
+}
+
+function updateHearts() {
+    document.getElementById('hearts-container').innerText = "❤️".repeat(hearts);
+}
+
+function gameLoop() {
+    if(!gameActive) return;
+    ctx.fillStyle = 'rgba(1, 4, 10, 0.4)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Player (Bottom Center)
+    ctx.fillStyle = varColor('--neon');
+    ctx.beginPath(); ctx.moveTo(canvas.width/2, canvas.height-60); ctx.lineTo(canvas.width/2-20, canvas.height-20); ctx.lineTo(canvas.width/2+20, canvas.height-20); ctx.fill();
+
+    // Bullets
+    bullets.forEach((b, bi) => {
+        b.y -= 12;
+        ctx.fillStyle = WEAPONS[gameState.weaponLevel].color;
+        ctx.fillRect(b.x-2, b.y, 4, 15);
+        if(b.y < 0) bullets.splice(bi, 1);
+    });
+
+    // Enemies
+    enemies.forEach((e, ei) => {
+        e.y += e.speed;
+        
+        // Render Virus with spikes
+        ctx.strokeStyle = e.isBoss ? "red" : "lime";
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, Math.PI*2); ctx.stroke();
+        
+        // Damage Check
+        bullets.forEach((b, bi) => {
+            if(Math.hypot(b.x - e.x, b.y - e.y) < e.r) {
+                e.hp--;
+                bullets.splice(bi, 1);
+                if(e.hp <= 0) {
+                    enemies.splice(ei, 1);
+                    gameState.credits += e.isBoss ? 1000000 : 100;
+                    if(enemies.length === 0) winMission();
+                }
+            }
+        });
+
+        // Hit Player
+        if(e.y > canvas.height - 80 && Math.abs(e.x - canvas.width/2) < 50) {
+            hearts--;
+            enemies.splice(ei, 1);
+            updateHearts();
+            if(hearts <= 0) gameOver();
+        }
+        
+        if(e.y > canvas.height) { hearts--; enemies.splice(ei, 1); updateHearts(); if(hearts <= 0) gameOver(); }
+    });
+
+    document.getElementById('enemy-count').innerText = `VIRUSES: ${enemies.length}`;
+    requestAnimationFrame(gameLoop);
+}
+
+function winMission() {
+    gameActive = false;
+    if(currentPlanet === gameState.unlockedIdx) gameState.unlockedIdx++;
+    
+    if(gameState.unlockedIdx > 10) {
+        gameState.solarSystem++;
+        gameState.unlockedIdx = 0;
+        alert("SOLAR SYSTEM PURGED! Moving to Deep Space...");
+    }
+    
+    localStorage.setItem('VH_' + playerID, JSON.stringify(gameState));
+    showMap();
+}
+
+function gameOver() {
+    gameActive = false;
+    alert("SYSTEM BREACHED! Restarting Sector...");
+    showMap();
+}
+
+function varColor(name) { return getComputedStyle(document.documentElement).getPropertyValue(name); }
+
+// Multi-Weapon Firing
+window.addEventListener('mousedown', () => {
+    if(!gameActive) return;
+    const w = WEAPONS[gameState.weaponLevel];
+    for(let i=0; i<w.count; i++) {
+        const offset = (i - (w.count-1)/2) * 15;
+        bullets.push({ x: canvas.width/2 + offset, y: canvas.height-60 });
+    }
+});
+</script>
+</body>
+</html>
